@@ -2,11 +2,9 @@ import xml from "xml";
 import { Element, js2xml } from "xml-js";
 
 import { Formatter } from "@export/formatter";
-import { ImageReplacer } from "@export/packer/image-replacer";
-import { NumberingReplacer } from "@export/packer/numbering-replacer";
 import { DocumentAttributeNamespaces } from "@file/document";
 import { FileChild } from "@file/file-child";
-import { IMediaData, Media } from "@file/media";
+import { Media } from "@file/media";
 import { AbstractNumbering, INumberingOptions, Numbering } from "@file/numbering";
 import { ConcreteHyperlink, ExternalHyperlink, ParagraphChild } from "@file/paragraph";
 import { TargetModeType } from "@file/relationships/relationship/relationship";
@@ -21,7 +19,11 @@ import { OutputByType, OutputType } from "@util/output-type";
 
 import { appendContentType, appendOverrideContentType } from "./content-types-manager";
 import { InputDataType, loadZip } from "./input-normalizer";
-import { appendRelationship, getNextRelationshipIndex } from "./relationship-manager";
+import {
+    appendRelationship,
+    getNextRelationshipIndex,
+    getOrAppendRelationship,
+} from "./relationship-manager";
 import { replacer } from "./replacer";
 import { TextLocationIndex } from "./text-location-index";
 import { TokenNotFoundError } from "./token-not-found-error";
@@ -64,16 +66,6 @@ type BlockPatch = {
     readonly children: readonly FileChild[];
 };
 
-type IImageRelationshipAddition = {
-    readonly key: string;
-    readonly mediaDatas: readonly IMediaData[];
-};
-
-type IHyperlinkRelationshipAddition = {
-    readonly key: string;
-    readonly hyperlink: { readonly id: string; readonly link: string };
-};
-
 export type IPatch = InlinePatch | BlockPatch;
 
 export type PatchDocumentOutputType = OutputType;
@@ -101,9 +93,17 @@ export type PatchDocumentOptions<T extends PatchDocumentOutputType = PatchDocume
     readonly numbering?: INumberingOptions;
 };
 
-const imageReplacer = new ImageReplacer();
-const numberingReplacer = new NumberingReplacer();
 const formatter = new Formatter();
+
+const IMAGE_RELATIONSHIP_TYPE =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+const HYPERLINK_RELATIONSHIP_TYPE =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
+const NUMBERING_RELATIONSHIP_TYPE =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering";
+
+const relationshipKeyFor = (partKey: string): string =>
+    `word/_rels/${partKey.split("/").pop()}.rels`;
 
 const PATCHABLE_ROOT_NAMES: ReadonlySet<string> = new Set([
     "w:document",
@@ -147,11 +147,24 @@ export const patchDocument = async <T extends PatchDocumentOutputType = PatchDoc
     const foundTokens = new Set<string>();
 
     const map = new Map<string, Element>();
-
-    const imageRelationshipAdditions: IImageRelationshipAddition[] = [];
-
-    const hyperlinkRelationshipAdditions: IHyperlinkRelationshipAddition[] = [];
     let hasMedia = false;
+
+    const readXmlPart = async (key: string): Promise<Element | undefined> => {
+        const loaded = map.get(key);
+        if (loaded !== undefined) {
+            return loaded;
+        }
+        const text = await readZipText(zipContent, key);
+        return text === undefined ? undefined : toJson(text);
+    };
+
+    const loadXmlPart = async (key: string): Promise<Element | undefined> => {
+        const json = await readXmlPart(key);
+        if (json !== undefined) {
+            map.set(key, json);
+        }
+        return json;
+    };
 
     // New numbering ids must not collide with the template's existing ones,
     // so all generated ids start above the maxima found in numbering.xml.
@@ -204,6 +217,25 @@ export const patchDocument = async <T extends PatchDocumentOutputType = PatchDoc
             continue;
         }
 
+        // The part's relationships are loaded before its first replacement and
+        // written back only once a patch adds to them.
+        const relationshipKey = relationshipKeyFor(key);
+        let partRelationships: Element | undefined;
+        const relationships = (): Element => {
+            map.set(relationshipKey, partRelationships!);
+            return partRelationships!;
+        };
+        const resolveHyperlink = (target: string): string => {
+            const id = uniqueId();
+            appendRelationship(
+                relationships(),
+                id,
+                HYPERLINK_RELATIONSHIP_TYPE,
+                target,
+                TargetModeType.EXTERNAL,
+            );
+            return id;
+        };
         const context: IContext = {
             session: createRenderSession({
                 media,
@@ -214,17 +246,15 @@ export const patchDocument = async <T extends PatchDocumentOutputType = PatchDoc
                     },
                 },
                 relationships: {
-                    resolveHyperlink: (target) => {
-                        const id = uniqueId();
-                        hyperlinkRelationshipAdditions.push({
-                            key,
-                            hyperlink: { id, link: target },
-                        });
-                        return `rId${id}`;
+                    resolveHyperlink: (target) => `rId${resolveHyperlink(target)}`,
+                    resolveImage: (fileName) => {
+                        hasMedia = true;
+                        return getOrAppendRelationship(
+                            relationships(),
+                            IMAGE_RELATIONSHIP_TYPE,
+                            `media/${fileName}`,
+                        );
                     },
-                    // Existing image relationships are merged after all patch
-                    // fragments are rendered. Keep a narrow placeholder until then.
-                    resolveImage: (fileName) => `rId{${fileName}}`,
                 },
                 ids,
             }),
@@ -246,32 +276,23 @@ export const patchDocument = async <T extends PatchDocumentOutputType = PatchDoc
                 if (renderedParagraphs.length === 0) {
                     break;
                 }
-                // Hyperlink relationships are only recorded when this pass
-                // actually replaced something, so a pass that finds no
-                // occurrence leaves no orphaned relationship entries.
-                const pendingHyperlinkAdditions: IHyperlinkRelationshipAddition[] = [];
+                partRelationships ??=
+                    (await readXmlPart(relationshipKey)) ?? createRelationshipFile();
+                // Inline content has no enclosing Paragraph to resolve its
+                // external hyperlinks, so resolve them here.
                 const renderedPatch: IPatch =
                     patchValue.type === PatchType.BLOCK
                         ? patchValue
                         : {
                               type: PatchType.INLINE,
-                              children: patchValue.children.map((element) => {
-                                  if (!(element instanceof ExternalHyperlink)) {
-                                      return element;
-                                  }
-                                  const concreteHyperlink = new ConcreteHyperlink(
-                                      element.options.children,
-                                      uniqueId(),
-                                  );
-                                  pendingHyperlinkAdditions.push({
-                                      key,
-                                      hyperlink: {
-                                          id: concreteHyperlink.linkId,
-                                          link: element.options.link,
-                                      },
-                                  });
-                                  return concreteHyperlink;
-                              }),
+                              children: patchValue.children.map((element) =>
+                                  element instanceof ExternalHyperlink
+                                      ? new ConcreteHyperlink(
+                                            element.options.children,
+                                            resolveHyperlink(element.options.link),
+                                        )
+                                      : element,
+                              ),
                           };
                 const { didFindOccurrence, occurrenceCount } = replacer({
                     json,
@@ -284,8 +305,6 @@ export const patchDocument = async <T extends PatchDocumentOutputType = PatchDoc
                 if (didFindOccurrence) {
                     didPatchPart = true;
                     foundTokens.add(patchKey);
-
-                    hyperlinkRelationshipAdditions.push(...pendingHyperlinkAdditions);
                 }
                 if (patchValue.type === PatchType.BLOCK) {
                     tokenIndex.rebuild();
@@ -327,13 +346,6 @@ export const patchDocument = async <T extends PatchDocumentOutputType = PatchDoc
         root.attributes["mc:Ignorable"] = `${root.attributes["mc:Ignorable"] ?? ""} w15`.trim();
 
         patchedKeys.add(key);
-
-        const mediaDatas = imageReplacer.getMediaData(JSON.stringify(json), media);
-        if (mediaDatas.length > 0) {
-            hasMedia = true;
-            imageRelationshipAdditions.push({ key, mediaDatas });
-        }
-
         map.set(key, json);
     }
 
@@ -342,60 +354,6 @@ export const patchDocument = async <T extends PatchDocumentOutputType = PatchDoc
         if (missingToken !== undefined) {
             throw new TokenNotFoundError(missingToken);
         }
-    }
-
-    const loadXmlPart = async (key: string): Promise<Element | undefined> => {
-        const loaded = map.get(key);
-        if (loaded !== undefined) {
-            return loaded;
-        }
-        const text = await readZipText(zipContent, key);
-        if (text === undefined) {
-            return undefined;
-        }
-        const json = toJson(text);
-        map.set(key, json);
-        return json;
-    };
-
-    for (const { key, mediaDatas } of imageRelationshipAdditions) {
-        const relationshipKey = `word/_rels/${key.split("/").pop()}.rels`;
-
-        const relationshipsJson = (await loadXmlPart(relationshipKey)) ?? createRelationshipFile();
-        map.set(relationshipKey, relationshipsJson);
-
-        const index = getNextRelationshipIndex(relationshipsJson);
-        const newJson = imageReplacer.replace(
-            JSON.stringify(map.get(key)),
-            mediaDatas,
-            mediaDatas.map((_, i) => index + i),
-        );
-
-        map.set(key, JSON.parse(newJson) as Element);
-
-        mediaDatas.forEach(({ fileName }, i) => {
-            appendRelationship(
-                relationshipsJson,
-                index + i,
-                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
-                `media/${fileName}`,
-            );
-        });
-    }
-
-    for (const { key, hyperlink } of hyperlinkRelationshipAdditions) {
-        const relationshipKey = `word/_rels/${key.split("/").pop()}.rels`;
-
-        const relationshipsJson = (await loadXmlPart(relationshipKey)) ?? createRelationshipFile();
-        map.set(relationshipKey, relationshipsJson);
-
-        appendRelationship(
-            relationshipsJson,
-            hyperlink.id,
-            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
-            hyperlink.link,
-            TargetModeType.EXTERNAL,
-        );
     }
 
     if (hasMedia) {
@@ -413,32 +371,26 @@ export const patchDocument = async <T extends PatchDocumentOutputType = PatchDoc
         appendContentType(contentTypesJson, "image/svg+xml", "svg");
     }
 
-    // ParagraphProperties registers concrete numbering instances while patch
-    // content is formatted, but numbering placeholders can also survive in
-    // parts from earlier patch runs — recreate them from the placeholders
-    // found in the patched parts (idempotent for already-registered ones).
-    const numberingReferences = (numbering?.config ?? []).map((config) => config.reference);
-    if (numberingReferences.length > 0) {
-        for (const key of patchedKeys) {
-            const json = map.get(key);
-            if (!json) {
-                continue;
+    // Patch content gets concrete numbering ids while it renders; only
+    // placeholders left by earlier patch runs remain to be resolved here.
+    const unresolvedNumberingPlaceholders = new Set<string>();
+    for (const key of patchedKeys) {
+        resolveNumIdPlaceholders(map.get(key)!, (reference, instance) => {
+            if (numberingRegistry.getAbstractNumbering(reference) === undefined) {
+                return undefined;
             }
-            // Stringify each part once; doing it per reference re-serializes
-            // multi-megabyte parts for every configured numbering.
-            const stringifiedJson = JSON.stringify(json);
-            for (const reference of numberingReferences) {
-                const escapedReference = reference.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-                const placeholderPattern = new RegExp(`\\{${escapedReference}-(\\d+)\\}`, "g");
-                for (const match of stringifiedJson.matchAll(placeholderPattern)) {
-                    usedNumberingReferences.add(reference);
-                    numberingRegistry.createConcreteNumberingInstance(
-                        reference,
-                        parseInt(match[1], 10),
-                    );
-                }
-            }
-        }
+            usedNumberingReferences.add(reference);
+            return numberingRegistry.getConcreteNumberingId(reference, instance);
+        }).forEach((placeholder) => unresolvedNumberingPlaceholders.add(placeholder));
+    }
+    // An unconfigured reference would leave its placeholder as the w:numId
+    // value, which Word reports as corrupt.
+    if (unresolvedNumberingPlaceholders.size > 0) {
+        throw new Error(
+            `Could not resolve numbering reference(s) ${[...unresolvedNumberingPlaceholders].join(
+                ", ",
+            )}. Every numbering reference used by a patch must be configured via the "numbering" option of patchDocument.`,
+        );
     }
 
     // The built-in "default-bullet-numbering" is only emitted when a patched
@@ -454,38 +406,6 @@ export const patchDocument = async <T extends PatchDocumentOutputType = PatchDoc
             (abstractNumbering): abstractNumbering is AbstractNumbering =>
                 abstractNumbering !== undefined,
         );
-
-    if (newConcreteNumberings.length > 0) {
-        for (const key of patchedKeys) {
-            const json = map.get(key);
-            if (!json) {
-                continue;
-            }
-            const stringifiedJson = JSON.stringify(json);
-            const replacedJson = numberingReplacer.replace(stringifiedJson, newConcreteNumberings);
-            if (replacedJson !== stringifiedJson) {
-                map.set(key, JSON.parse(replacedJson) as Element);
-            }
-        }
-    }
-
-    // A numbering reference used by a patch but missing from options.numbering
-    // leaves its placeholder as the w:numId value — an invalid document that
-    // Word reports as corrupt. Fail loudly instead.
-    const unresolvedNumberingPlaceholders = new Set<string>();
-    for (const key of patchedKeys) {
-        const json = map.get(key);
-        if (json) {
-            collectUnresolvedNumIdPlaceholders(json, unresolvedNumberingPlaceholders);
-        }
-    }
-    if (unresolvedNumberingPlaceholders.size > 0) {
-        throw new Error(
-            `Could not resolve numbering reference(s) ${[...unresolvedNumberingPlaceholders].join(
-                ", ",
-            )}. Every numbering reference used by a patch must be configured via the "numbering" option of patchDocument.`,
-        );
-    }
 
     if (newConcreteNumberings.length > 0 || newAbstractNumberings.length > 0) {
         const numberingContext: IContext = {
@@ -529,23 +449,20 @@ export const patchDocument = async <T extends PatchDocumentOutputType = PatchDoc
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",
             );
 
+            const relationshipKey = relationshipKeyFor("word/document.xml");
             const relationshipsJson =
-                (await loadXmlPart("word/_rels/document.xml.rels")) ?? createRelationshipFile();
-            map.set("word/_rels/document.xml.rels", relationshipsJson);
+                (await loadXmlPart(relationshipKey)) ?? createRelationshipFile();
+            map.set(relationshipKey, relationshipsJson);
 
             const hasNumberingRelationship = getFirstLevelElements(
                 relationshipsJson,
                 "Relationships",
-            ).some(
-                (el) =>
-                    el.attributes?.Type ===
-                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering",
-            );
+            ).some((el) => el.attributes?.Type === NUMBERING_RELATIONSHIP_TYPE);
             if (!hasNumberingRelationship) {
                 appendRelationship(
                     relationshipsJson,
                     getNextRelationshipIndex(relationshipsJson),
-                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering",
+                    NUMBERING_RELATIONSHIP_TYPE,
                     "numbering.xml",
                 );
             }
@@ -587,16 +504,31 @@ const toXml = (jsonObj: Element): string => {
 
 const LEFTOVER_NUM_ID_PLACEHOLDER = /<w:numId\b[^>]*\bw:val=(["'])\{[^"']+-\d+\}\1/;
 
-const collectUnresolvedNumIdPlaceholders = (element: Element, found: Set<string>): void => {
+/**
+ * Replaces each `{reference-instance}` w:numId placeholder with the id from
+ * `resolve`, and returns the placeholders it could not resolve.
+ */
+const resolveNumIdPlaceholders = (
+    element: Element,
+    resolve: (reference: string, instance: number) => number | undefined,
+    unresolved: string[] = [],
+): readonly string[] => {
     if (element.name === "w:numId") {
         const value = element.attributes?.["w:val"];
-        if (typeof value === "string" && /^\{.+-\d+\}$/.test(value)) {
-            found.add(value);
+        const match = typeof value === "string" ? /^\{(.+)-(\d+)\}$/.exec(value) : null;
+        if (match) {
+            const id = resolve(match[1], Number(match[2]));
+            if (id === undefined) {
+                unresolved.push(match[0]);
+            } else {
+                element.attributes!["w:val"] = String(id);
+            }
         }
     }
     for (const child of element.elements ?? []) {
-        collectUnresolvedNumIdPlaceholders(child, found);
+        resolveNumIdPlaceholders(child, resolve, unresolved);
     }
+    return unresolved;
 };
 
 const getMaxNumberingIds = (

@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import { TargetModeType } from "@file/relationships/relationship/relationship";
 
-import { appendRelationship, getNextRelationshipIndex } from "./relationship-manager";
+import {
+    appendRelationship,
+    getNextRelationshipIndex,
+    getOrAppendRelationship,
+} from "./relationship-manager";
 
 describe("relationship-manager", () => {
     describe("getNextRelationshipIndex", () => {
@@ -91,6 +95,43 @@ describe("relationship-manager", () => {
                     type: "element",
                 },
             ]);
+        });
+    });
+
+    describe("getOrAppendRelationship", () => {
+        const IMAGE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
+        const relationshipsWith = (...attributes: Record<string, string>[]) => ({
+            elements: [
+                {
+                    type: "element",
+                    name: "Relationships",
+                    elements: attributes.map((a) => ({
+                        type: "element",
+                        name: "Relationship",
+                        attributes: a,
+                    })),
+                },
+            ],
+        });
+
+        it("should reuse an existing internal relationship to the same target", () => {
+            const relationships = relationshipsWith({
+                Id: "rId7",
+                Type: IMAGE,
+                Target: "media/a.png",
+            });
+            expect(getOrAppendRelationship(relationships, IMAGE, "media/a.png")).to.equal("rId7");
+            expect(relationships.elements[0].elements).toHaveLength(1);
+        });
+
+        it("should append after the highest id when the target is new or only external", () => {
+            const relationships = relationshipsWith(
+                { Id: "rId3", Type: IMAGE, Target: "media/a.png", TargetMode: "External" },
+                { Id: "rId9", Type: IMAGE, Target: "media/b.png" },
+            );
+            expect(getOrAppendRelationship(relationships, IMAGE, "media/a.png")).to.equal("rId10");
+            expect(getOrAppendRelationship(relationships, IMAGE, "media/a.png")).to.equal("rId10");
+            expect(relationships.elements[0].elements).toHaveLength(3);
         });
     });
 });
