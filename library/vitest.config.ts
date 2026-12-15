@@ -24,7 +24,7 @@ export default defineConfig({
                 lines: 99,
             },
             include: ["src/**/*.ts"],
-            exclude: ["**/index.ts", "**/types.ts", "**/*.spec.ts"],
+            exclude: ["**/index.ts", "**/types.ts", "**/*.spec.ts", "src/tests/**"],
         },
         include: ["**/*.spec.ts"],
     },

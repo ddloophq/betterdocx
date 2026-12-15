@@ -20,6 +20,8 @@ jobs:
                   bun-version-file: .bun-version
             - name: Install Dependencies
               run: bun install --frozen-lockfile
+            - name: Install xmllint
+              run: sudo apt-get update && sudo apt-get install -y libxml2-utils
             - name: Test
               run: bun run test:ci
             - name: Upload coverage reports to Codecov

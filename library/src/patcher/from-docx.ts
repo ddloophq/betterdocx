@@ -310,6 +310,12 @@ export const patchDocument = async <T extends PatchDocumentOutputType = PatchDoc
         }
 
         if (!didPatchPart) {
+            // A numbering placeholder left by an earlier patch run must still
+            // be resolved (or rejected) even when nothing patches this part.
+            if (LEFTOVER_NUM_ID_PLACEHOLDER.test(text)) {
+                patchedKeys.add(key);
+                map.set(key, json);
+            }
             continue;
         }
 
@@ -578,6 +584,8 @@ const toXml = (jsonObj: Element): string => {
     });
     return output;
 };
+
+const LEFTOVER_NUM_ID_PLACEHOLDER = /<w:numId\b[^>]*\bw:val=(["'])\{[^"']+-\d+\}\1/;
 
 const collectUnresolvedNumIdPlaceholders = (element: Element, found: Set<string>): void => {
     if (element.name === "w:numId") {
