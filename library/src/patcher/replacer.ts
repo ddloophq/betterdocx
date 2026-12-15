@@ -80,7 +80,12 @@ export const replacer = ({
                 );
                 const elementIndex = getLastElementIndexFromPath(renderedParagraph.pathToParagraph);
 
-                parentElement.elements!.splice(elementIndex, 1, ...textJson);
+                const sectionBreak = findSectionBreak(parentElement.elements![elementIndex]);
+                parentElement.elements!.splice(
+                    elementIndex,
+                    1,
+                    ...(sectionBreak ? withSectionBreak(textJson, sectionBreak) : textJson),
+                );
                 ensureTerminalParagraph(
                     findNearestAncestorByName(json, renderedParagraph.pathToParagraph, "w:tc") ??
                         parentElement,
@@ -190,6 +195,50 @@ const mergeRunProperties = (run: Element, inheritedProperties: readonly Element[
         ...run,
         elements: [mergedProperties, ...elementsWithoutProperties],
     };
+};
+
+const findSectionBreak = (paragraph: Element): Element | undefined =>
+    paragraph.elements
+        ?.find((e) => e.type === "element" && e.name === "w:pPr")
+        ?.elements?.find((e) => e.type === "element" && e.name === "w:sectPr");
+
+/**
+ * Moves a section break onto the last inserted block. A section ends at the
+ * paragraph carrying its w:sectPr, so if the last block is not a paragraph an
+ * empty one is appended to carry it.
+ */
+const withSectionBreak = (blocks: readonly Element[], sectionBreak: Element): Element[] => {
+    let last: Element | undefined;
+    for (let index = blocks.length - 1; index >= 0; index--) {
+        if (blocks[index].type === "element") {
+            last = blocks[index];
+            break;
+        }
+    }
+    if (last?.name !== "w:p") {
+        return [
+            ...blocks,
+            {
+                type: "element",
+                name: "w:p",
+                elements: [{ type: "element", name: "w:pPr", elements: [sectionBreak] }],
+            },
+        ];
+    }
+
+    let properties = last.elements?.find((e) => e.type === "element" && e.name === "w:pPr");
+    if (properties === undefined) {
+        properties = { type: "element", name: "w:pPr", elements: [] };
+        (last.elements ??= []).unshift(properties);
+    }
+    const children = (properties.elements ??= []).filter(
+        (e) => e.type !== "element" || e.name !== "w:sectPr",
+    );
+    // CT_PPr: w:sectPr precedes only w:pPrChange.
+    const changeIndex = children.findIndex((e) => e.type === "element" && e.name === "w:pPrChange");
+    children.splice(changeIndex === -1 ? children.length : changeIndex, 0, sectionBreak);
+    properties.elements = children;
+    return [...blocks];
 };
 
 const ensureTerminalParagraph = (parent: Element): void => {

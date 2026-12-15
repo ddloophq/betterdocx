@@ -71,5 +71,11 @@ export const patchSpaceAttribute = (element: Element): Element => ({
     },
 });
 
-export const getFirstLevelElements = (relationships: Element, id: string): Element[] =>
-    relationships.elements?.find((e) => e.name === id)?.elements ?? [];
+/**
+ * Returns the live child array of the root element named `id`, creating it for
+ * an empty root (e.g. `<Relationships/>`) so callers can append to it.
+ */
+export const getFirstLevelElements = (relationships: Element, id: string): Element[] => {
+    const root = relationships.elements?.find((e) => e.name === id);
+    return root === undefined ? [] : (root.elements ??= []);
+};

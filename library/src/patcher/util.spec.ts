@@ -44,6 +44,21 @@ describe("util", () => {
             expect(elements).to.deep.equal([]);
         });
 
+        it("should return an attached array for an empty root so appends are kept", () => {
+            const relationships = {
+                elements: [{ type: "element", name: "Relationships" }],
+            };
+            getFirstLevelElements(relationships, "Relationships").push({
+                type: "element",
+                name: "Relationship",
+            });
+            expect(relationships.elements[0]).to.deep.equal({
+                type: "element",
+                name: "Relationships",
+                elements: [{ type: "element", name: "Relationship" }],
+            });
+        });
+
         it("should return an array if elements are found", () => {
             const elements = getFirstLevelElements(
                 {
