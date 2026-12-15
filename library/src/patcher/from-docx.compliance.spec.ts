@@ -392,6 +392,20 @@ describe("patchDocument output", () => {
             await expectCompliant(docx);
         });
 
+        it("stays compliant when a later patch removes an image an earlier patch inserted", async () => {
+            const docx = await patch(makeRawTemplate({ body: textParagraph("{{first}}") }), {
+                first: {
+                    type: PatchType.INLINE,
+                    children: [png(RED_PNG), new TextRun("{{second}}")],
+                },
+                second: { type: PatchType.BLOCK, children: [new Paragraph("replaced")] },
+            });
+
+            expect(paragraphTexts(await docx.xml("word/document.xml"))).toEqual(["replaced"]);
+            expect(await embeddedImageParts(docx, "word/document.xml")).toEqual([]);
+            await expectCompliant(docx);
+        });
+
         it.each(STORIES)(
             "relates an image patched into the $token from that part's own relationships",
             async ({ token, part }) => {
@@ -780,6 +794,16 @@ describe("patchDocument output", () => {
             const [list] = await resolvedLists(docx, "word/document.xml");
             expect(list).toMatchObject({ format: "decimal", levelText: "%1." });
             expect(paragraphTexts(await docx.xml("word/document.xml"))).toEqual(["left over"]);
+            await expectWellFormedNumbering(docx);
+            await expectCompliant(docx);
+        });
+
+        it("resolves a leftover bullet placeholder without a numbering option", async () => {
+            const leftover = `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="{default-bullet-numbering-2}"/></w:numPr></w:pPr><w:r><w:t>left over</w:t></w:r></w:p>`;
+            const docx = await patch(makeRawTemplate({ body: leftover }), {});
+
+            const [list] = await resolvedLists(docx, "word/document.xml");
+            expect(list).toMatchObject({ format: "bullet" });
             await expectWellFormedNumbering(docx);
             await expectCompliant(docx);
         });

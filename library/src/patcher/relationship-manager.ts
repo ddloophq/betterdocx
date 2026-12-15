@@ -19,6 +19,26 @@ export const getNextRelationshipIndex = (relationships: Element): number => {
     );
 };
 
+/** Returns the id of the internal relationship to `target`, appending one if none exists. */
+export const getOrAppendRelationship = (
+    relationships: Element,
+    type: RelationshipType,
+    target: string,
+): string => {
+    const existing = getFirstLevelElements(relationships, "Relationships").find(
+        (e) =>
+            e.attributes?.Type === type &&
+            e.attributes.Target === target &&
+            e.attributes.TargetMode === undefined,
+    );
+    if (existing !== undefined) {
+        return String(existing.attributes!.Id);
+    }
+    const index = getNextRelationshipIndex(relationships);
+    appendRelationship(relationships, index, type, target);
+    return `rId${index}`;
+};
+
 export const appendRelationship = (
     relationships: Element,
     id: number | string,
