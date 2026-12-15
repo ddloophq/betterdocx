@@ -5,6 +5,8 @@ import * as core from "./core";
 import * as root from "./index";
 import * as patcher from "./patcher";
 
+// Fresh array from Object.keys — Array#toSorted needs a newer TS lib target than this package uses.
+// oxlint-disable-next-line unicorn/no-array-sort
 const keys = (value: object): readonly string[] => Object.keys(value).sort();
 
 describe("public package entries", () => {

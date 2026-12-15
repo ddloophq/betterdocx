@@ -64,24 +64,24 @@
         "extract": "bun ./scripts/extract-document.ts"
     },
     "dependencies": {
-        "jszip": "^3.10.1",
+        "jszip": "^3.10.2",
         "xml": "^1.0.1",
         "xml-js": "^1.6.11"
     },
     "devDependencies": {
-        "@types/node": "^26.1.1",
+        "@types/node": "^26.6.12",
         "@types/unzipper": "^0.10.11",
         "@types/xml": "^1.0.11",
-        "@vitest/coverage-v8": "^4.1.10",
-        "@vitest/ui": "^4.1.10",
-        "execa": "^9.6.1",
-        "inquirer": "^14.0.2",
-        "jsdom": "^29.1.1",
-        "publint": "^0.3.21",
-        "tsdown": "^0.22.7",
+        "@vitest/coverage-v8": "^5.1.2",
+        "@vitest/ui": "^5.1.2",
+        "execa": "^10.2.1",
+        "inquirer": "^16.0.0",
+        "jsdom": "^31.3.0",
+        "publint": "^0.3.25",
+        "tsdown": "^0.23.10",
         "typescript": "6.0.3",
         "unzipper": "^0.12.5",
-        "vitest": "^4.1.10"
+        "vitest": "^5.1.2"
     },
     "engines": {
         "node": ">=24"
